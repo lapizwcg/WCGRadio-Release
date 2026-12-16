@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WCG Radio</title>
-<meta name="description" content="WCG Radio — интернет-радио в трее Windows. Ссылка на станцию открывает её в радио.">
+<meta name="description" content="Интернет-радио для Windows и Android. Ссылка открывает станцию в радио.">
 <style>
   :root { color-scheme: dark; --bg:#16151c; --panel:#211f2b; --line:#34313f; --ink:#ecebf2; --dim:#9a97a8; --accent:#8b5cf6; --accent-hot:#a07cf8; }
   * { box-sizing: border-box; }
@@ -27,15 +27,17 @@
 <body>
 <main>
   <h1>WCG Radio</h1>
-  <p class="sub">Интернет-радио в трее Windows</p>
+  <p class="sub">Интернет-радио</p>
 
   <section id="share" hidden>
     <p class="station" id="name"></p>
     <p class="url" id="url"></p>
     <a class="btn main" id="open" href="#">Открыть в WCG Radio</a>
-    <a class="btn" href="WCGRadio-setup.exe" download>Скачать WCG Radio</a>
-    <p class="note">Радио открывается само. Не открылось — значит, WCG Radio ещё не установлено: скачайте, установите и нажмите
+    <a class="btn pc" href="WCGRadio-setup.exe" download>Скачать WCG Radio</a>
+    <p class="note pc">Радио открывается само. Не открылось — значит, WCG Radio ещё не установлено: скачайте, установите и нажмите
       «Открыть в WCG Radio». Станция добавится в ваш список и сразу заиграет.</p>
+    <p class="note phone" hidden>Нажмите «Открыть в WCG Radio»: станция добавится в ваш список и сразу заиграет. Радио должно быть
+      установлено на телефоне.</p>
   </section>
 
   <section id="plain" hidden>
@@ -47,28 +49,82 @@
   <p class="note"><a href="privacy.html" style="color:inherit">Политика конфиденциальности</a></p>
 </main>
 <script>
-  // ССЫЛКА «ПОДЕЛИТЬСЯ СТАНЦИЕЙ»: ?u=<адрес потока>&n=<имя>&id=<uuid>&cc=<страна>&br=<битрейт>&f=<логотип> → wcgradio://play?…
-  // (радио регистрирует схему при установке и само проверяет параметры). Адрес потока — только http(s); имя и адрес — текстом
-  // (textContent), не разметкой.
-  const q = new URLSearchParams(location.search);
-  const u = (q.get("u") || "").trim();
-  const ok = /^https?:\/\//i.test(u);
-  if (ok) {
-    const n = (q.get("n") || "").trim() || u;
+  // ССЫЛКА «ПОДЕЛИТЬСЯ СТАНЦИЕЙ», два вида:
+  //   короткая — ?4U-Kpop-<22 знака>: имя для глаз и номер станции каталога radio-browser (uuid, base64url); адрес, логотип и
+  //     прочее берём у каталога здесь;
+  //   длинная — ?u=<адрес потока>&n=<имя>&id=<uuid>&cc=<страна>&br=<битрейт>&f=<логотип>: станция не из каталога и прежние ссылки.
+  // Обе → wcgradio://play?… (радио регистрирует схему при установке и само проверяет параметры). Адрес потока — только http(s);
+  // имя и адрес — текстом (textContent), не разметкой.
+  const $ = id => document.getElementById(id);
+  // телефон: установщик Windows ему не нужен
+  if (/Android/i.test(navigator.userAgent)) {
+    document.querySelectorAll("#share .pc").forEach(e => { e.hidden = true; });
+    document.querySelectorAll("#share .phone").forEach(e => { e.hidden = false; });
+  }
+  const HOSTS = ["de1", "fi1", "de2", "all"];
+
+  function show(st) {
     const p = new URLSearchParams();
-    for (const k of ["u", "n", "id", "cc", "br", "f"]) {
-      const v = (q.get(k) || "").trim();
-      if (v) p.set(k, v);
-    }
+    for (const k of ["u", "n", "id", "cc", "br", "f"]) if (st[k]) p.set(k, st[k]);
     const app = "wcgradio://play?" + p.toString();
-    document.getElementById("name").textContent = n;
-    document.getElementById("url").textContent = u;
-    document.getElementById("open").href = app;
-    document.getElementById("share").hidden = false;
+    const n = st.n || st.u;
+    $("name").textContent = n;
+    $("url").textContent = st.u;
+    $("open").href = app;
+    $("open").hidden = false;
+    $("share").hidden = false;
     document.title = n + " — WCG Radio";
     location.href = app;
+  }
+
+  // номер станции из короткой ссылки: последние 22 знака → uuid; не он — null
+  function uuidOf(code) {
+    if (!/^[A-Za-z0-9_-]{21}[AQgw]$/.test(code)) return null;
+    const b = atob(code.replace(/-/g, "+").replace(/_/g, "/") + "==");
+    const h = [...b].map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+    return h.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  }
+
+  async function station(id) {
+    for (const h of HOSTS) {
+      const stop = new AbortController();
+      const t = setTimeout(() => stop.abort(), 5000);
+      try {
+        const r = await fetch(`https://${h}.api.radio-browser.info/json/stations/byuuid?uuids=${id}`, { signal: stop.signal });
+        if (r.ok) return (await r.json())[0] || null;
+      } catch (e) { /* зеркало молчит — следующее */ } finally { clearTimeout(t); }
+    }
+    throw new Error("каталог не ответил");
+  }
+
+  async function short(id, name) {
+    $("name").textContent = name || "Станция";
+    $("url").textContent = "Ищем станцию в каталоге…";
+    $("open").hidden = true;
+    $("share").hidden = false;
+    try {
+      const s = await station(id);
+      const u = s ? (s.url || s.url_resolved || "").trim() : "";
+      if (!/^https?:\/\//i.test(u)) {
+        $("url").textContent = "Этой станции больше нет в каталоге.";
+        return;
+      }
+      show({ u, n: (s.name || "").trim(), id, cc: s.countrycode || "", br: s.bitrate ? String(s.bitrate) : "", f: s.favicon || "" });
+    } catch (e) {
+      $("url").textContent = "Каталог станций не отвечает. Обновите страницу чуть позже.";
+    }
+  }
+
+  const q = new URLSearchParams(location.search);
+  const get = k => (q.get(k) || "").trim();
+  const first = location.search.slice(1).split("&")[0].replace(/=$/, "");
+  const id = uuidOf(first.slice(-22));
+  if (/^https?:\/\//i.test(get("u"))) {
+    show({ u: get("u"), n: get("n"), id: get("id"), cc: get("cc"), br: get("br"), f: get("f") });
+  } else if (id) {
+    short(id, first.slice(0, -22).replace(/-/g, " ").trim());
   } else {
-    document.getElementById("plain").hidden = false;
+    $("plain").hidden = false;
   }
 </script>
 </body>
